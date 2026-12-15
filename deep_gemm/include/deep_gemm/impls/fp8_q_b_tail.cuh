@@ -68,11 +68,11 @@ template<class ProblemShape, class Mainloop, class Output, class Scheduler,
          int TailFactor = (Output::kNativeQ8 ? 2 : 4), bool ShortTail = false>
 class TailKernel : public cutlass::gemm::kernel::DenseGemmKernel<
     ProblemShape, Mainloop, Output,
-    FullRoundsScheduler<Scheduler, TailFactor, Output>, true> {
+    FullRoundsScheduler<Scheduler, TailFactor, Output>, false, false, true> {
     static constexpr int Factor = TailFactor;
     static_assert(Factor == 2 || Factor == 4, "Q_B tail splitting requires Factor 2 or 4");
     using Schedule = FullRoundsScheduler<Scheduler, Factor, Output>;
-    using Base = cutlass::gemm::kernel::DenseGemmKernel<ProblemShape, Mainloop, Output, Schedule, true>;
+    using Base = cutlass::gemm::kernel::DenseGemmKernel<ProblemShape, Mainloop, Output, Schedule, false, false, true>;
     static constexpr int BM = Mainloop::CTA_M;
     static constexpr int BN = Mainloop::CTA_N;
     static constexpr int BK = Mainloop::CTA_K;
