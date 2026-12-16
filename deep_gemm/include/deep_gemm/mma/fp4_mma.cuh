@@ -101,9 +101,7 @@ struct CollectiveMmaScaleFp4
   using SmemCopyAtomB = SmemCopyAtomB_;
   using TransformA = TransformA_;
   using TransformB = TransformB_;
-  using GmemTiledCopySFA = GmemTiledCopySFA_;
   using SmemLayoutAtomSFA = SmemLayoutAtomSFA_;
-  using GmemTiledCopySFB = GmemTiledCopySFB_;
   using SmemLayoutAtomSFB = SmemLayoutAtomSFB_;
   using ElementSFA = ElementSFA_;
   using StrideSFA = StrideSFA_;
@@ -201,12 +199,41 @@ struct CollectiveMmaScaleFp4
   }
 
   static constexpr int SwizzlePaddingSFA = deduce_smem_swizzle_padding_sf(shape<0>(TileShape{}));
-  static constexpr auto smem_layout_sfa = deduce_smem_layout_sf(SmemLayoutSFA_{}, Int<SwizzlePaddingSFA>{});
-  using SmemLayoutSFA = decltype(smem_layout_sfa);
+  static constexpr auto padded_sfa = deduce_smem_layout_sf(SmemLayoutSFA_{}, Int<SwizzlePaddingSFA>{});
 
   static constexpr int SwizzlePaddingSFB = deduce_smem_swizzle_padding_sf(shape<1>(TileShape{}));
-  static constexpr auto smem_layout_sfb = deduce_smem_layout_sf(SmemLayoutSFB_{}, Int<SwizzlePaddingSFB>{});
-  using SmemLayoutSFB = decltype(smem_layout_sfb);
+  static constexpr auto padded_sfb = deduce_smem_layout_sf(SmemLayoutSFB_{}, Int<SwizzlePaddingSFB>{});
+
+  // In the four-stage fused mainloop, issue one linear load per scale tile
+  // instead of two SFA and four SFB panel loads competing for the AIU pipe.
+  static constexpr bool LoadWholeScaleTile =
+      SfaScaleBlocks > 0 && DispatchPolicy::Stages == 4 &&
+      size<0>(TileShape{}) == 128 && size<1>(TileShape{}) == 256 && BlockKSF == 2;
+
+  template <int Rows, class PanelCopy, class PanelLayout, bool Whole = LoadWholeScaleTile>
+  struct ScaleTile {
+    using GmemCopy = PanelCopy;
+    using SmemLayout = PanelLayout;
+  };
+
+  template <int Rows, class PanelCopy, class PanelLayout>
+  struct ScaleTile<Rows, PanelCopy, PanelLayout, true> {
+    using Load = PPU0015_AIU_LOAD<Int<Rows * BlockKSF * 16>, uint16_t, true, BlockKSF, Rows, false>;
+    using GmemCopy = decltype(make_tiled_copy(
+        Copy_Atom<Load, uint16_t>{}, Layout<Shape<_1, _1>, Stride<_1, _1>>{},
+        Layout<Shape<Int<Rows>, Int<BlockKSF>>>{}));
+    using Tile = Shape<Int<Rows>, Int<BlockKSF>, Int<DispatchPolicy::Stages>>;
+    static constexpr auto layout = deduce_smem_layout_sf(Layout<Tile>{}, Int<0>{});
+    using SmemLayout = decltype(layout);
+    static_assert(cosize_v<SmemLayout> <= cosize_v<PanelLayout>);
+  };
+
+  using ScaleA = ScaleTile<size<0>(TileShape{}), GmemTiledCopySFA_, decltype(padded_sfa)>;
+  using ScaleB = ScaleTile<size<1>(TileShape{}), GmemTiledCopySFB_, decltype(padded_sfb)>;
+  using GmemTiledCopySFA = typename ScaleA::GmemCopy;
+  using GmemTiledCopySFB = typename ScaleB::GmemCopy;
+  using SmemLayoutSFA = typename ScaleA::SmemLayout;
+  using SmemLayoutSFB = typename ScaleB::SmemLayout;
 
   static_assert(DispatchPolicy::Stages >= 2, "CpAsync mainloop must have at least 2 stages in the pipeline.");
 
@@ -224,8 +251,10 @@ struct CollectiveMmaScaleFp4
   {
     cute::array_aligned<ElementA, cute::cosize_v<SmemLayoutA>> smem_a;
     cute::array_aligned<ElementB, cute::cosize_v<SmemLayoutB>> smem_b;
-    cute::array_aligned<ElementSFA, cute::cosize_v<SmemLayoutSFA>> smem_sfa;
-    cute::array_aligned<ElementSFB, cute::cosize_v<SmemLayoutSFB>> smem_sfb;
+    // Dispatch reuses the host-sized allocation before GEMM. Keep its capacity
+    // and the SFB base offset independent of the scale copy layout.
+    cute::array_aligned<ElementSFA, cute::cosize_v<decltype(padded_sfa)>> smem_sfa;
+    cute::array_aligned<ElementSFB, cute::cosize_v<decltype(padded_sfb)>> smem_sfb;
   };
 
   // Host side kernel arguments
