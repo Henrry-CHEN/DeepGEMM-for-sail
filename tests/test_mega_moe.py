@@ -1136,6 +1136,16 @@ def test_mega_moe(case, fast_math, mega_moe_group):
                   fast_math=fast_math)
 
 
+@pytest.mark.parametrize("topk", [6, 4], ids=["sliced", "fallback"])
+def test_mega_moe_ep8_l2_scatter(topk, mega_moe_group):
+    # 52 expert slots per rank. Include partial tiles and vary weights between
+    # graph replays to exercise the per-slice publication protocol.
+    case = MegaMoECase("ep8_l2_scatter", 5120, 2304, 416, topk, 4096,
+                       tokens=(1, 1024, 4093, 4096), clamp=10.0, worlds=(8,), routing="random")
+    case.require_world()
+    _run_mega_moe(case, mega_moe_group, reference_tokens=8, edge_cases=True, verbose=False)
+
+
 @pytest.mark.parametrize("linear_beta", [0.25, None], ids=["capped", "uncapped"])
 def test_mega_moe_situ_softcap(linear_beta, mega_moe_group):
     smoke = next(c for c in CASES if c.name == "smoke_situ")
