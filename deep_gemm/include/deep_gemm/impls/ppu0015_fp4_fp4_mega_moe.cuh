@@ -514,6 +514,14 @@ void ppu0015_fp4_fp4_mega_moe_l2(typename Kernel::MainloopArguments mainloop, ty
                                              (generation << 1) | uint32_t(Kernel::kWideWriter));
             }
         }
+        if constexpr (Ranks == 8 && !kSliceGroup) {
+            // A different workspace view can leave slice banks untouched for
+            // an entire generation cycle. Retire those tags before wrap. No
+            // rank reads or publishes slice banks on this group-wide path.
+            if (generation == kFusedRoundGenerationLimit && blockIdx.x == 0 &&
+                threadIdx.x < (kSlices - 1) * Ranks)
+                __stbl(signals->scatter_arrivals + Ranks + threadIdx.x, 0u);
+        }
         if constexpr (!DG_MEGAMOE_SPLIT_SYNC) {
             comm::rank_barrier<Ranks, true>(signals->scatter_arrivals, generation,
                                             reinterpret_cast<uint32_t*>(smem));
